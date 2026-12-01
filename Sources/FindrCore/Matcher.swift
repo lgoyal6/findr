@@ -42,7 +42,7 @@ public enum Matcher {
         return (name as NSString).deletingPathExtension
     }
 
-    /// Lowercased words, split on separators and camelCase: "Pace_ForwardDeck" -> pace, forward, deck.
+    /// Lowercased words, split on separators and camelCase: "Monthly_SalesReport" -> monthly, sales, report.
     public static func words(in stem: String) -> [String] {
         var result: [String] = []
         var current = ""

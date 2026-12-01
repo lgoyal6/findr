@@ -47,15 +47,15 @@ final class MatcherTests: XCTestCase {
     func testTiers() {
         XCTAssertEqual(Matcher.tier(name: "pace.pdf", terms: ["pace"]), .exact)
         XCTAssertEqual(Matcher.tier(name: "pacemaker.pdf", terms: ["pace"]), .prefix)
-        XCTAssertEqual(Matcher.tier(name: "Laksh_Goyal_Pace_Forward.pdf", terms: ["pace"]), .wordStart)
+        XCTAssertEqual(Matcher.tier(name: "Team_Project_Pace_Forward.pdf", terms: ["pace"]), .wordStart)
         XCTAssertEqual(Matcher.tier(name: "aerospike-namespace.yaml", terms: ["pace"]), .contains)
         XCTAssertNil(Matcher.tier(name: "budget.xlsx", terms: ["pace"]))
     }
 
     func testMultiWordAcrossUnderscores() {
-        XCTAssertEqual(Matcher.tier(name: "Laksh_Goyal_Pace_Forward.pdf", terms: ["pace", "forward"]), .wordStart)
-        XCTAssertEqual(Matcher.tier(name: "Laksh_Goyal_Pace_Forward.pdf", terms: ["paceforward"]), .contains)
-        XCTAssertNil(Matcher.tier(name: "Laksh_Goyal_Pace.pdf", terms: ["pace", "forward"]))
+        XCTAssertEqual(Matcher.tier(name: "Team_Project_Pace_Forward.pdf", terms: ["pace", "forward"]), .wordStart)
+        XCTAssertEqual(Matcher.tier(name: "Team_Project_Pace_Forward.pdf", terms: ["paceforward"]), .contains)
+        XCTAssertNil(Matcher.tier(name: "Team_Project_Pace.pdf", terms: ["pace", "forward"]))
     }
 
     func testCamelCaseWords() {
@@ -72,7 +72,7 @@ final class MatcherTests: XCTestCase {
     }
 
     func testHighlights() {
-        let name = "Laksh_Goyal_Pace_pace.pdf"
+        let name = "Team_Project_Pace_pace.pdf"
         XCTAssertEqual(Matcher.highlights(in: name, terms: ["pace"]).count, 2)
     }
 }
@@ -171,10 +171,10 @@ final class AssemblerTests: XCTestCase {
         let assembler = Assembler(junk: JunkFilter(home: home))
         let names = [
             Candidate(path: "\(home)/src/pacer.go", modified: Date()),
-            Candidate(path: "\(home)/Downloads/Laksh_Goyal_Pace.pdf", added: .distantPast),
+            Candidate(path: "\(home)/Downloads/Team_Project_Pace.pdf", added: .distantPast),
         ]
         let out = assembler.build(QueryParser.parse("pace"), nameCandidates: names, contentCandidates: [])
-        XCTAssertEqual(out.name.first?.candidate.name, "Laksh_Goyal_Pace.pdf")
+        XCTAssertEqual(out.name.first?.candidate.name, "Team_Project_Pace.pdf")
     }
 
     func testFourLetterWordsGetNoTypos() {

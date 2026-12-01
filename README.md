@@ -15,7 +15,7 @@ Press **⌘⇧Space**, type what you'd say, and get two sections:
 - **Inside**: files that contain the word, with the line and the PDF page it's on
 
 ```
-pace pdf                   PDFs named or containing "pace"
+invoice pdf                PDFs named or containing "invoice"
 notes doc this week        documents from this week
 screenshot today           today's screenshots
 invoice in downloads       only look in Downloads
@@ -32,7 +32,7 @@ No syntax to learn. No `kind:pdf`, no `name:`, no Finder filter rows.
 - Date words: `today`, `yesterday`, `this week`, `last week`, `this month`, `last month`, `this year`
 - Folder words: `in downloads`, `in desktop`, `in documents`, `in pictures`, `in movies`, `in music`
 - If a type or date word filters everything out, Leaf searches the words as plain text instead
-- Forgiving names: `pace forward` finds `Pace_Forward.pdf`, `voltare` finds `Voltaire.pdf`
+- Forgiving names: `monthly report` finds `Monthly_Report.pdf`, `voltare` finds `Voltaire.pdf`
 - Ranking inside each section: how well the name matches, documents before code, files you opened from Leaf before, then most recent (last opened, added or modified)
 - Skips hidden folders, `~/Library`, `node_modules`, the Go module cache and the insides of app bundles, plus any folders you add
 - Files that just landed in Downloads or Desktop show up before Spotlight has indexed them
@@ -66,7 +66,7 @@ files. Website file-type and multiple-selection requirements apply. **⌘⇧Spac
 hides and reopens the picker with the current search preserved.
 
 For Safari, use **Leaf Settings → Safari…** to enable the bundled extension and
-allow access to the sites where you want Leaf uploads. Development builds require
+allow access to the sites where you want Leaf uploads. Ad hoc builds require
 Safari's **Allow unsigned extensions** setting. For Chrome, open **Leaf Settings
 → Chrome…**, turn on Developer mode at `chrome://extensions`, and use **Load
 unpacked** to select the revealed `BrowserExtension` folder. Allow file-URL access
@@ -74,7 +74,9 @@ only if you want to use local HTML pages. Directory uploads use the browser's
 native picker. If a browser connection fails, Leaf offers **Use macOS picker**.
 
 Other apps can use the Accessibility integration in Leaf Settings. Their native
-dialogs open first, then Leaf search appears. macOS may also ask for Automation
+dialogs open first, then the full Leaf file picker appears. Choose one file in
+Leaf, or use **Use Finder** / **⌘⇧F** to return to the original dialog. **⌘⇧Space**
+returns to Leaf with the search preserved. macOS may also ask for Automation
 access when an app needs the System Events fallback.
 
 **App**
@@ -90,7 +92,11 @@ access when an app needs the System Events fallback.
 2. The app isn't notarized. If macOS blocks the first launch, use **System Settings → Privacy & Security → Open Anyway**.
 3. Press ⌘⇧Space. macOS will ask once each for Downloads, Desktop and Documents; Leaf needs those to read new files and show where a word appears.
 
-Requires macOS 14 or later.
+The current GitHub DMG requires an Apple Silicon Mac running macOS 14 or later.
+
+If ⌘⇧Space is already in use, open Leaf from its menu-bar icon and change the
+shortcut in Settings. macOS may also prompt for Accessibility on first launch.
+That permission is for choosing files in other apps and is optional for search.
 
 Versions before 1.0.2 need one manual replacement to gain the updater. After that,
 Leaf checks the signed update feed daily and offers new published releases.
@@ -124,10 +130,18 @@ swift test
 ./scripts/check-bundle.sh  # verifies the app, updater framework and DMG
 ```
 
+If you have an Apple signing certificate, set `CODE_SIGN_IDENTITY` to its name or
+fingerprint when running `./scripts/bundle.sh` or `./install.sh`. Leaf and its
+Safari extension use the same identity. Apple Development signing is for local
+testing. Use Developer ID signing and notarization for a DMG that opens without
+the Gatekeeper override.
+Without a signing identity, builds remain ad hoc signed, and Safari's unsigned
+extension setting must be enabled again after each Safari restart.
+
 Check ranking from a terminal without opening the panel:
 
 ```bash
-dist/Leaf.app/Contents/MacOS/Leaf --query "pace pdf"
+dist/Leaf.app/Contents/MacOS/Leaf --query "invoice pdf"
 ```
 
 ## How it works
@@ -136,6 +150,7 @@ dist/Leaf.app/Contents/MacOS/Leaf --query "pace pdf"
 - `Sources/Findr`: the app. Spotlight queries run in-process through `MDQuery`, alongside a direct read of Downloads and Desktop. The panel is SwiftUI in a non-activating `NSPanel`, so the app you were in stays in front. The shortcut uses Carbon's `RegisterEventHotKey`, which needs no Accessibility permission.
 
 Leaf keeps your search history and which files you opened in `~/Library/Application Support/findr/state.json`.
+The upload picker’s Recents view uses Spotlight’s recently used files from your macOS home folder.
 Search queries and file contents stay on your Mac. PDFs are read by `LeafPDFReader`, a
 helper inside the app that runs in Apple's App Sandbox with no file or network access, so a
 malformed PDF can't reach your files through Leaf. Opening an app, script or installer from
