@@ -2,11 +2,88 @@ import Foundation
 import AppKit
 import Testing
 @testable import Findr
-import FindrCore
+@testable import FindrCore
 @testable import LeafBrowserBridge
 
 @MainActor
 struct BrowserPickerLocationTests {
+    @Test func fileRowsExposeFinderMetadataAndTags() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("notes.txt")
+        try Data("metadata fixture".utf8).write(to: file)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        try (file as NSURL).setResourceValue(["Upload QA"], forKey: .tagNamesKey)
+        let row = BrowserFileRow(file)
+        #expect(row.created != nil)
+        #expect(row.modified == modified)
+        #expect(!row.kind.isEmpty)
+        #expect(row.tags == ["Upload QA"])
+        #expect(row.tagNames == "Upload QA")
+        #expect(row.size == 16)
+    }
+
+    @Test func uploadSearchWaitsForFinalRankingBeforeShowingRows() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let early = directory.appendingPathComponent("report-draft.pdf")
+        let exact = directory.appendingPathComponent("report.pdf")
+        for url in [early, exact] { try Data("fixture".utf8).write(to: url) }
+        let request = BrowserUploadRequest(origin: "https://example.test", accept: ".pdf", multiple: false, created: Date())
+        let model = BrowserFilePickerModel(request: request)
+        defer { model.stop() }
+        model.search.text = "report pdf"
+        let earlyMatch = ResultItem(candidate: Candidate(path: early.path), section: .name,
+                                   tier: .exact, pickCount: 0, copies: [])
+        let exactMatch = ResultItem(candidate: Candidate(path: exact.path), section: .name,
+                                   tier: .exact, pickCount: 0, copies: [])
+        model.search.apply(SearchSnapshot(query: QueryParser.parse("report pdf"),
+            output: Assembler.Output(name: [earlyMatch], inside: []),
+            notice: nil, searching: true), generation: 1)
+        #expect(model.rows.isEmpty)
+        #expect(!model.canChoose)
+        model.search.apply(SearchSnapshot(query: QueryParser.parse("report pdf"),
+            output: Assembler.Output(name: [exactMatch, earlyMatch], inside: []),
+            notice: nil, searching: false), generation: 1)
+        #expect(model.rows.map(\.name) == ["report.pdf", "report-draft.pdf"])
+        model.select(try #require(model.rows.first), modifiers: [])
+        #expect(model.canChoose)
+        #expect(model.selectedFiles.map(\.lastPathComponent) == ["report.pdf"])
+    }
+
+    @Test func searchKeepsExactNameMatchesAboveNewerContentMatches() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let exact = directory.appendingPathComponent("leaflogo.txt")
+        let content = directory.appendingPathComponent("notes.txt")
+        for url in [exact, content] { try Data("leaflogo".utf8).write(to: url) }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-86_400)], ofItemAtPath: exact.path)
+        let request = BrowserUploadRequest(origin: "https://example.test", accept: ".txt", multiple: false, created: Date())
+        let model = BrowserFilePickerModel(request: request)
+        defer { model.stop() }
+        model.search.text = "leaflogo"
+        let nameMatch = ResultItem(candidate: Candidate(path: exact.path), section: .name,
+                                   tier: .exact, pickCount: 0, copies: [])
+        let contentMatch = ResultItem(candidate: Candidate(path: content.path), section: .inside,
+                                      tier: nil, pickCount: 0, copies: [])
+        model.search.apply(SearchSnapshot(query: QueryParser.parse("leaflogo"),
+            output: Assembler.Output(name: [nameMatch], inside: [contentMatch]),
+            notice: nil, searching: false), generation: 1)
+        #expect(model.rows.map(\.name) == ["leaflogo.txt", "notes.txt"])
+        model.sortOrder = [KeyPathComparator(\BrowserFileRow.modifiedForSorting, order: .reverse)]
+        #expect(model.rows.map(\.name) == ["notes.txt", "leaflogo.txt"])
+        model.searchUsesRelevance = true
+        #expect(model.rows.map(\.name) == ["leaflogo.txt", "notes.txt"])
+        model.sortOrder = [KeyPathComparator(\BrowserFileRow.name)]
+        #expect(!model.searchUsesRelevance)
+        model.search.text = "another query"
+        #expect(model.searchUsesRelevance)
+    }
+
     @Test func mixedFolderAndFileSelectionChoosesFilesWithoutNavigating() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

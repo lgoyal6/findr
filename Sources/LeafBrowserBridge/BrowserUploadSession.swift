@@ -12,6 +12,13 @@ public struct BrowserUploadRequest: Codable, Sendable {
     public let multiple: Bool
     public let created: Date
 
+    public init(origin: String, accept: String, multiple: Bool, created: Date) {
+        self.origin = origin
+        self.accept = accept
+        self.multiple = multiple
+        self.created = created
+    }
+
     public var displayOrigin: String {
         URL(string: origin)?.host ?? "Local file"
     }

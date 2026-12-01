@@ -5,22 +5,46 @@ import FindrCore
 import LeafBrowserBridge
 import SwiftUI
 
+private final class BrowserLastOpenedDate {
+    let url: URL
+    lazy var value = NSMetadataItem(url: url)?.value(forAttribute: "kMDItemLastUsedDate") as? Date
+
+    init(url: URL) { self.url = url }
+}
+
 struct BrowserFileRow: Identifiable {
     let url: URL
     let directory: Bool
     let modified: Date?
+    let created: Date?
+    let added: Date?
+    private let lastOpenedDate: BrowserLastOpenedDate
+    let kind: String
+    let tags: [String]
     let size: Int64?
     let hidden: Bool
     var id: String { url.path }
     var name: String { url.lastPathComponent }
+    var lastOpened: Date? { lastOpenedDate.value }
     var modifiedForSorting: Date { modified ?? .distantPast }
     var sizeForSorting: Int64 { size ?? -1 }
+    var createdForSorting: Date { created ?? .distantPast }
+    var addedForSorting: Date { added ?? .distantPast }
+    var lastOpenedForSorting: Date { lastOpened ?? .distantPast }
+    var tagNames: String { tags.joined(separator: ", ") }
 
     init(_ url: URL) {
         self.url = url
-        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey, .isHiddenKey])
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey,
+            .creationDateKey, .addedToDirectoryDateKey, .localizedTypeDescriptionKey, .tagNamesKey,
+            .fileSizeKey, .isHiddenKey])
         directory = values?.isDirectory ?? false
         modified = values?.contentModificationDate
+        created = values?.creationDate
+        added = values?.addedToDirectoryDate
+        lastOpenedDate = BrowserLastOpenedDate(url: url)
+        kind = values?.localizedTypeDescription ?? ""
+        tags = values?.tagNames ?? []
         size = values?.fileSize.map(Int64.init)
         hidden = values?.isHidden == true || url.lastPathComponent.hasPrefix(".")
     }
@@ -30,6 +54,7 @@ struct BrowserFileRow: Identifiable {
 final class BrowserFilePickerModel: ObservableObject {
     let search = SearchModel()
     let request: BrowserUploadRequest
+    let destination: String
     @Published private(set) var location: BrowserPickerLocation
     @Published private(set) var sidebarSections = BrowserSidebarSection.available()
     @Published private(set) var loading = false
@@ -41,7 +66,10 @@ final class BrowserFilePickerModel: ObservableObject {
     @Published var preview = true
     @Published var error: String?
     @Published var exporting = false
-    @Published var sortOrder = [KeyPathComparator(\BrowserFileRow.modifiedForSorting, order: .reverse)]
+    @Published var sortOrder = [KeyPathComparator(\BrowserFileRow.modifiedForSorting, order: .reverse)] {
+        didSet { if hasSearch { searchUsesRelevance = false } }
+    }
+    @Published var searchUsesRelevance = true
     @Published var fileKind: FileKind? { didSet { selection = [] } }
     @Published var modifiedSince = "Any date" { didSet { selection = [] } }
     @Published var matchingTypesOnly = true { didSet { selection = [] } }
@@ -55,11 +83,29 @@ final class BrowserFilePickerModel: ObservableObject {
     private var forward: [BrowserPickerLocation] = []
     private var metadataQuery: NSMetadataQuery?
     private var metadataObservers: [NSObjectProtocol] = []
+    private var queryObserver: AnyCancellable?
+    private var searchStateObserver: AnyCancellable?
+    @Published private(set) var searchRows: [BrowserFileRow] = []
 
-    init(request: BrowserUploadRequest) {
+    init(request: BrowserUploadRequest, destination: String? = nil) {
         self.request = request
+        self.destination = destination ?? request.displayOrigin
         location = .folder(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
         loadFolder()
+        queryObserver = search.$text.dropFirst().removeDuplicates().sink { [weak self] _ in
+            self?.selection = []
+            self?.searchUsesRelevance = true
+            self?.searchRows = []
+        }
+        searchStateObserver = search.$searching.dropFirst().sink { [weak self] searching in
+            guard let self, !searching, self.hasSearch else { return }
+            var seen = Set<String>()
+            self.searchRows = (self.search.name + self.search.inside).compactMap { item in
+                let url = URL(fileURLWithPath: item.candidate.path)
+                guard seen.insert(url.path).inserted else { return nil }
+                return BrowserFileRow(url)
+            }
+        }
     }
 
     deinit {
@@ -88,22 +134,20 @@ final class BrowserFilePickerModel: ObservableObject {
         if !hasSearch {
             source = files
         } else {
-            var seen = Set<String>()
-            source = (search.name + search.inside).compactMap { item in
-                let url = URL(fileURLWithPath: item.candidate.path)
-                guard seen.insert(url.path).inserted else { return nil }
-                return BrowserFileRow(url)
-            }
+            guard !search.searching else { return [] }
+            source = searchRows
         }
         let date = QueryParser.parse(modifiedSince).date
-        return source.filter { row in
+        let filtered = source.filter { row in
             if !showHiddenFiles && row.hidden { return false }
             if row.directory { return true }
             if matchingTypesOnly && !request.allows(row.url) { return false }
             if let fileKind, FileKind.of(path: row.id) != fileKind { return false }
             if let date, !date.contains(row.modified ?? .distantPast) { return false }
             return true
-        }.sorted(using: sortOrder + [KeyPathComparator(\BrowserFileRow.name), KeyPathComparator(\BrowserFileRow.id)])
+        }
+        if hasSearch && searchUsesRelevance { return filtered }
+        return filtered.sorted(using: sortOrder + [KeyPathComparator(\BrowserFileRow.name), KeyPathComparator(\BrowserFileRow.id)])
     }
 
     var ancestors: [URL] {
@@ -302,12 +346,13 @@ struct BrowserFilePicker: View {
     let cancel: () -> Void
     let useFinder: () -> Void
     @FocusState private var filesFocused: Bool
+    @AppStorage("browserPickerColumns") private var columnCustomization = TableColumnCustomization<BrowserFileRow>()
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 Image(nsImage: LeafLogo.image(size: 24)).accessibilityHidden(true)
-                Text("Choose \(model.request.multiple ? "files" : "a file") for \(model.request.displayOrigin)")
+                Text("Choose \(model.request.multiple ? "files" : "a file") for \(model.destination)")
                     .font(.headline).lineLimit(1)
                 Spacer()
                 if model.exporting { ProgressView().controlSize(.small) }
@@ -413,6 +458,10 @@ struct BrowserFilePicker: View {
             } label: { Image(systemName: "ellipsis.circle") }
                 .help("Folder actions").accessibilityLabel("Folder actions")
             Menu {
+                if model.hasSearch {
+                    Button("Relevance") { model.searchUsesRelevance = true }
+                    Divider()
+                }
                 Button("Name (A–Z)") { model.sortOrder = [KeyPathComparator(\BrowserFileRow.name)] }
                 Button("Date Modified (Newest First)") {
                     model.sortOrder = [KeyPathComparator(\BrowserFileRow.modifiedForSorting, order: .reverse)]
@@ -427,7 +476,7 @@ struct BrowserFilePicker: View {
                         reversed.order = comparator.order == .forward ? .reverse : .forward
                         return reversed
                     }
-                }
+                }.disabled(model.hasSearch && model.searchUsesRelevance)
             } label: { Image(systemName: "arrow.up.arrow.down") }
                 .help("Sort files").accessibilityLabel("Sort files")
             Picker("View", selection: $model.grid) {
@@ -481,7 +530,9 @@ struct BrowserFilePicker: View {
         } else if model.grid {
             gridContent
         } else {
-            Table(model.rows, selection: $model.selection, sortOrder: $model.sortOrder) {
+            Table(model.rows, selection: $model.selection, sortOrder: Binding(
+                get: { model.hasSearch && model.searchUsesRelevance ? [] : model.sortOrder },
+                set: { model.sortOrder = $0 }), columnCustomization: $columnCustomization) {
                 TableColumn("Name", value: \.name) { row in
                     HStack(spacing: 7) {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: row.id)).resizable().frame(width: 18, height: 18)
@@ -495,15 +546,34 @@ struct BrowserFilePicker: View {
                         }.help(row.id)
                             .foregroundStyle(row.directory || model.request.allows(row.url) ? .primary : .tertiary)
                     }.padding(.vertical, 3)
-                }.width(min: 140, ideal: 240)
+                }.width(min: 180, ideal: 260).customizationID("name")
+                    .disabledCustomizationBehavior(.visibility)
                 TableColumn("Date Modified", value: \.modifiedForSorting) { row in
                     Text(row.modified?.formatted(date: .abbreviated, time: .omitted) ?? "")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                }.width(105)
+                }.width(min: 105, ideal: 120).customizationID("modified")
                 TableColumn("Size", value: \.sizeForSorting) { row in
                     Text(row.directory ? "" : row.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
-                }.width(65)
+                }.width(min: 65, ideal: 75).customizationID("size")
+                TableColumn("Kind", value: \.kind) { row in
+                    Text(row.kind).lineLimit(1).foregroundStyle(.secondary)
+                }.width(min: 100, ideal: 140).customizationID("kind")
+                TableColumn("Date Added", value: \.addedForSorting) { row in
+                    Text(row.added?.formatted(date: .abbreviated, time: .omitted) ?? "")
+                        .foregroundStyle(.secondary)
+                }.width(min: 105, ideal: 120).customizationID("added").defaultVisibility(.hidden)
+                TableColumn("Date Created", value: \.createdForSorting) { row in
+                    Text(row.created?.formatted(date: .abbreviated, time: .omitted) ?? "")
+                        .foregroundStyle(.secondary)
+                }.width(min: 105, ideal: 120).customizationID("created").defaultVisibility(.hidden)
+                TableColumn("Date Last Opened", value: \.lastOpenedForSorting) { row in
+                    Text(row.lastOpened?.formatted(date: .abbreviated, time: .omitted) ?? "")
+                        .foregroundStyle(.secondary)
+                }.width(min: 115, ideal: 130).customizationID("opened").defaultVisibility(.hidden)
+                TableColumn("Tags", value: \.tagNames) { row in
+                    Text(row.tagNames).lineLimit(1).foregroundStyle(.secondary)
+                }.width(min: 90, ideal: 130).customizationID("tags").defaultVisibility(.hidden)
             }
             .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { _ in
                 model.openSelection(choose: choose)
@@ -610,14 +680,31 @@ struct BrowserFilePicker: View {
 
 @MainActor
 final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanelDelegate {
-    private var window: NSWindow?
-    private var model: BrowserFilePickerModel?
+    private(set) var window: NSWindow?
+    private(set) var model: BrowserFilePickerModel?
     private var session: BrowserUploadSession?
     private var pending: [BrowserUploadSession] = []
     private var timer: Timer?
     private var nativePanel: NSOpenPanel?
     private var keyMonitor: Any?
-    var hasSession: Bool { session != nil }
+    private var nativeDialog: UploadDialog?
+    private var nativeChoose: ((URL, @escaping (Result<Void, Error>) -> Void) -> Void)?
+    private var nativeCancel: ((@escaping (Result<Void, Error>) -> Void) -> Void)?
+    var hasSession: Bool { session != nil || nativeDialog != nil }
+    var hasBrowserSession: Bool { session != nil }
+
+    func useUploadDialog(_ dialog: UploadDialog?,
+                         choose: ((URL, @escaping (Result<Void, Error>) -> Void) -> Void)? = nil,
+                         cancel: ((@escaping (Result<Void, Error>) -> Void) -> Void)? = nil) {
+        guard session == nil, nativeDialog != dialog else { return }
+        close()
+        guard let dialog, let choose, let cancel else { return }
+        nativeDialog = dialog
+        nativeChoose = choose
+        nativeCancel = cancel
+        present(BrowserFilePickerModel(request: BrowserUploadRequest(origin: "file:///", accept: "",
+            multiple: false, created: Date()), destination: dialog.application.localizedName ?? "App"))
+    }
 
     func receive(_ url: URL) {
         guard url.scheme == "leaf-upload", url.host == "pick",
@@ -629,13 +716,14 @@ final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanel
         let request = BrowserUploadSession(id: id, source: source)
         guard (try? request.request()) != nil else { return }
         pending.append(request)
-        if session == nil { next() }
+        if nativeDialog != nil { close() }
+        else if session == nil { next() }
     }
 
     func toggle() {
         if nativePanel != nil { show(); return }
-        guard let window else { return }
-        if window.isVisible { window.orderOut(nil) }
+        guard let window, nativeDialog == nil || model?.exporting == false else { return }
+        if window.isVisible { window.orderOut(nil); returnToNativeApp() }
         else { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
     }
 
@@ -650,7 +738,16 @@ final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanel
         let session = pending.removeFirst()
         guard let request = try? session.request(), !session.cancelled else { next(); return }
         self.session = session
-        let model = BrowserFilePickerModel(request: request)
+        present(BrowserFilePickerModel(request: request))
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let session = self.session else { return }
+                if session.cancelled || (try? session.request()) == nil { self.close() }
+            }
+        }
+    }
+
+    private func present(_ model: BrowserFilePickerModel) {
         self.model = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_040, height: 620),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -688,20 +785,24 @@ final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanel
             return event
         }
         show()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let session = self.session else { return }
-                if session.cancelled || (try? session.request()) == nil { self.close() }
-            }
-        }
     }
 
-    private func choose() {
+    func choose() {
         guard let model, model.canChoose else { return }
+        if let nativeChoose, let url = model.selectedFiles.first {
+            completeNativeAction { done in nativeChoose(url, done) }
+            return
+        }
         export(model.selectedFiles)
     }
 
-    private func useFinder() {
+    func useFinder() {
+        if nativeDialog != nil {
+            guard model?.exporting == false else { return }
+            window?.orderOut(nil)
+            returnToNativeApp()
+            return
+        }
         guard let window, let model, let session, !model.exporting, nativePanel == nil else { return }
         let panel = NSOpenPanel()
         panel.message = "Choose \(model.request.multiple ? "files" : "a file") for \(model.request.displayOrigin)"
@@ -744,9 +845,37 @@ final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanel
         }
     }
 
-    private func cancel() {
+    func cancel() {
+        if let nativeCancel { completeNativeAction(nativeCancel); return }
         if let session { try? session.respond(BrowserUploadResponse(status: "cancelled")) }
         close()
+    }
+
+    private func returnToNativeApp() {
+        guard let nativeDialog else { return }
+        NSApp.yieldActivation(to: nativeDialog.application)
+        nativeDialog.application.activate(options: [])
+    }
+
+    private func completeNativeAction(_ action: (@escaping (Result<Void, Error>) -> Void) -> Void) {
+        guard let window, let model, let dialog = nativeDialog, !model.exporting else { return }
+        model.exporting = true
+        model.error = nil
+        // Keep Leaf above the open panel while the original app handles the file.
+        window.level = .floating
+        window.orderFrontRegardless()
+        returnToNativeApp()
+        action { [weak self] result in
+            guard let self, self.nativeDialog == dialog, self.model === model else { return }
+            model.exporting = false
+            switch result {
+            case .success: self.close()
+            case .failure(let error):
+                self.window?.level = .normal
+                model.error = error.localizedDescription
+                self.show()
+            }
+        }
     }
 
     private func close() {
@@ -761,6 +890,9 @@ final class BrowserUploadController: NSObject, NSWindowDelegate, NSOpenSavePanel
         window = nil
         model = nil
         session = nil
+        nativeDialog = nil
+        nativeChoose = nil
+        nativeCancel = nil
         next()
     }
 
