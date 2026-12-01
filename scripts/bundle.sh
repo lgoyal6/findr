@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${VERSION:-$(cat VERSION)}"
+SIGNING_IDENTITY="${CODE_SIGN_IDENTITY:--}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "VERSION must be a three-part version, such as 1.0.2" >&2
   exit 1
@@ -92,12 +93,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 /usr/libexec/PlistBuddy -c 'Merge config/updates.plist' "$APP/Contents/Info.plist"
 
-# --deep signs Sparkle's nested helpers; then the PDF reader gets its sandbox
-# entitlement, and the app is sealed again around it.
-codesign --force --deep --sign - "$APP"
-codesign --force --sign - --entitlements BrowserExtension/Safari/Extension.entitlements "$EXTENSION"
-codesign --force --sign - --entitlements config/pdfreader.entitlements "$XPC"
-codesign --force --sign - "$APP"
+# Sign the app and its extensions with the same identity. Ad hoc builds still
+# require Safari's unsigned extension setting.
+codesign --force --deep --sign "$SIGNING_IDENTITY" "$APP"
+codesign --force --sign "$SIGNING_IDENTITY" --entitlements BrowserExtension/Safari/Extension.entitlements "$EXTENSION"
+codesign --force --sign "$SIGNING_IDENTITY" --entitlements config/pdfreader.entitlements "$XPC"
+codesign --force --sign "$SIGNING_IDENTITY" "$APP"
 
 STAGE="$WORK/stage"
 mkdir -p "$STAGE"

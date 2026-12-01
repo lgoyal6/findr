@@ -9,6 +9,11 @@ import pathlib
 import plistlib
 import subprocess
 
+def signing_team(path):
+    details = subprocess.check_output(['codesign', '-dv', str(path)], stderr=subprocess.STDOUT, text=True)
+    return next(line.removeprefix('TeamIdentifier=') for line in details.splitlines()
+                if line.startswith('TeamIdentifier='))
+
 app = pathlib.Path('dist/Leaf.app/Contents')
 with (app / 'Info.plist').open('rb') as f:
     info = plistlib.load(f)
@@ -27,6 +32,7 @@ assert (app / 'Resources/BrowserExtension/manifest.json').is_file(), 'Chrome ext
 extension = app / 'PlugIns/LeafSafariExtension.appex'
 assert (extension / 'Contents/MacOS/LeafSafariExtension').is_file(), 'Safari extension missing'
 assert (extension / 'Contents/Resources/manifest.json').is_file(), 'Safari web resources missing'
+assert signing_team(app.parent) == signing_team(extension), 'Safari extension must use the same signing team as Leaf'
 assert (app / 'Resources/AppIcon.icns').is_file()
 assert info['CFBundleVersion'] == info['CFBundleShortVersionString']
 framework = app / 'Frameworks/Sparkle.framework'
