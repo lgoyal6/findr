@@ -40,6 +40,11 @@
         if (pending) return;
         const id = crypto.randomUUID();
         pending = { id, input, files: [], chunks: [] };
+        pending.connectionTimer = setTimeout(() => {
+            if (pending?.id !== id) return;
+            pending = undefined;
+            showError(input, "Leaf is disconnected from this tab. Reload this page, then try Attach again.");
+        }, 3000);
         window.postMessage({ channel: "leaf-upload-request", id,
             accept: input.accept, multiple: input.multiple }, "*");
     }
@@ -68,6 +73,9 @@
             !pending || event.data.id !== pending.id) return;
         const message = event.data;
         const input = pending.input;
+        if (["connected", "files", "chunk", "complete", "cancel", "error"].includes(message.action)) {
+            clearTimeout(pending.connectionTimer);
+        }
         try {
             switch (message.action) {
             case "files":
