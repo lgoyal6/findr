@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import OSLog
 
 struct UploadDialog: Equatable {
     let application: NSRunningApplication
@@ -114,8 +115,9 @@ final class UploadDialogs {
             update(nil)
             return
         }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        guard let frontmost = NSWorkspace.shared.frontmostApplication else { return }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        guard let app = frontmost.processIdentifier == ownPID ? current?.application : frontmost else { return }
         if ["com.apple.Safari", "com.google.Chrome"].contains(app.bundleIdentifier ?? "") {
             observe(nil)
             update(nil)
@@ -136,8 +138,10 @@ final class UploadDialogs {
                         self.poll()
                     }
                 }
+                let activePID = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 guard self.timer != nil, !self.choosing,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
+                      activePID == app.processIdentifier ||
+                        (activePID == ownPID && self.current?.application.processIdentifier == app.processIdentifier) else { return }
                 guard AXIsProcessTrusted(), Store.shared.useUploadDialogs else {
                     self.update(nil)
                     return
@@ -154,6 +158,15 @@ final class UploadDialogs {
     }
 
     func choose(_ url: URL, in dialog: UploadDialog, completion: @escaping (Result<Void, Error>) -> Void) {
+        perform(in: dialog, completion: completion) { try DialogAccessibility.choose(url, in: $0) }
+    }
+
+    func cancel(in dialog: UploadDialog, completion: @escaping (Result<Void, Error>) -> Void) {
+        perform(in: dialog, completion: completion, action: DialogAccessibility.cancel)
+    }
+
+    private func perform(in dialog: UploadDialog, completion: @escaping (Result<Void, Error>) -> Void,
+                         action: @escaping (UploadDialog) throws -> Void) {
         guard !choosing else { return }
         choosing = true
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
@@ -161,7 +174,7 @@ final class UploadDialogs {
             dialog.application.activate(options: [])
         }
         queue.async { [weak self] in
-            let result = Result { try DialogAccessibility.choose(url, in: dialog) }
+            let result = Result { try action(dialog) }
             Task { @MainActor in
                 self?.choosing = false
                 completion(result)
@@ -171,6 +184,7 @@ final class UploadDialogs {
 }
 
 private enum DialogAccessibility {
+    private static let logger = Logger(subsystem: "io.github.lgoyal6.findr", category: "NativeUpload")
     struct SelectionError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
@@ -189,6 +203,24 @@ private enum DialogAccessibility {
 
     static func identifier(_ element: AXUIElement) -> String? {
         value(element, kAXIdentifierAttribute) as? String
+    }
+
+    static func cancel(_ dialog: UploadDialog) throws {
+        for _ in 0..<10 where NSWorkspace.shared.frontmostApplication?.processIdentifier != dialog.application.processIdentifier {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        try validate(dialog)
+        guard let button = find(dialog.element, matching: { identifier($0) == "CancelButton" }),
+              AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+            throw SelectionError("Leaf couldn’t cancel this dialog. Use Finder to close it.")
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while identifier(dialog.element) == "open-panel" {
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw SelectionError("The file dialog is still open. Use Finder to close it.")
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
     }
 
     /// Inspect windows and sheets, without walking browser page contents or file listings.
@@ -235,8 +267,34 @@ private enum DialogAccessibility {
     }
 
     static func automationKey(_ code: CGKeyCode, commandShift: Bool = false, dialog: UploadDialog) throws {
-        let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
-        guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true) == noErr else {
+        let bundleID = "com.apple.systemevents"
+        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
+        var permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+        if permission == procNotFound {
+            let workspace = NSWorkspace.shared
+            guard let url = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
+                throw SelectionError("Leaf couldn’t find System Events. Use Finder to choose the file.")
+            }
+            let started = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = false
+                config.addsToRecentItems = false
+                workspace.openApplication(at: url, configuration: config) { _, _ in started.signal() }
+            }
+            guard started.wait(timeout: .now() + 3) == .success else {
+                throw SelectionError("System Events didn’t start. Use Finder to choose the file.")
+            }
+            permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+        }
+        if permission == errAEEventWouldRequireUserConsent {
+            permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true)
+        }
+        guard permission == noErr else {
+            logger.notice("System Events unavailable with status \(permission)")
+            if permission == procNotFound {
+                throw SelectionError("System Events is unavailable. Use Finder to choose the file.")
+            }
             throw SelectionError("Allow Leaf to control System Events in System Settings → Privacy & Security → Automation, then try again.")
         }
         DispatchQueue.main.sync {
@@ -286,7 +344,11 @@ private enum DialogAccessibility {
                identifier(focused as! AXUIElement) == "PathTextField" {
                 return (focused as! AXUIElement)
             }
-            for window in [dialog.element] + elements(application, kAXWindowsAttribute) {
+            var windows = [dialog.element] + elements(application, kAXWindowsAttribute)
+            if let focused = value(application, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
+                windows.insert(focused as! AXUIElement, at: 0)
+            }
+            for window in windows {
                 if let field = find(window, matching: { identifier($0) == "PathTextField" }) { return field }
             }
             Thread.sleep(forTimeInterval: 0.02)

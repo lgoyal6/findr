@@ -166,7 +166,7 @@ struct SettingsView: View {
                 if let error = model.browserExtensionError {
                     Text(error).font(.caption).foregroundStyle(.red)
                 }
-                Toggle("Search file dialogs in other apps", isOn: $model.useUploadDialogs)
+                Toggle("Use Leaf for file dialogs in other apps", isOn: $model.useUploadDialogs)
                 if model.useUploadDialogs && !model.uploadAccessibility {
                     Button("Enable Accessibility…") { UploadDialogs.requestAccess() }
                     Text("Allow Leaf in System Settings → Privacy & Security → Accessibility to choose files in other apps.")

@@ -49,8 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !arguments.contains("--render") {
             uploadDialogs.onChange = { [weak self] dialog in
                 guard let self else { return }
-                guard !self.browserUploads.hasSession else { return }
-                self.panel.useUploadDialog(dialog, monitor: self.uploadDialogs)
+                guard !self.browserUploads.hasBrowserSession else { return }
+                if let dialog {
+                    self.panel.hide()
+                    self.browserUploads.useUploadDialog(dialog,
+                        choose: { [weak monitor = self.uploadDialogs] url, done in
+                            monitor?.choose(url, in: dialog, completion: done)
+                        }, cancel: { [weak monitor = self.uploadDialogs] done in
+                            monitor?.cancel(in: dialog, completion: done)
+                        })
+                } else {
+                    self.browserUploads.useUploadDialog(nil)
+                }
             }
             uploadDialogs.onPermissionChange = { [weak self] allowed in
                 self?.settings.uploadAccessibility = allowed
