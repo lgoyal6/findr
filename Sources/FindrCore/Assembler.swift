@@ -62,8 +62,7 @@ public struct Assembler: Sendable {
 
     /// Match tier, then non-code before code (unless code was asked for),
     /// then how often it was picked, then most recent first. Typos always sit last.
-    /// Starts-with and word-start rank as one tier, so "pacer.go" can't push
-    /// "Laksh_Goyal_Pace.pdf" down just by starting with the word.
+    /// A prefix match and a match at the start of a later word share a tier.
     func rank(_ items: [ResultItem], codeWanted: Bool) -> [ResultItem] {
         func order(_ tier: MatchTier?) -> Int {
             guard let tier else { return 0 }
