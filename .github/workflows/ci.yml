@@ -17,6 +17,8 @@ jobs:
         run: swift test
       - name: Test release publishing
         run: python3 -B -m unittest discover -s scripts/tests
+      - name: Test browser connection recovery
+        run: node --test BrowserExtension/tests/*.test.cjs
       - name: Build app and DMG
         run: ./scripts/bundle.sh
       - name: Verify bundled updater
